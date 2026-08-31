@@ -14,6 +14,7 @@ from altm.contracts import (  # noqa: E402
     MemoryStatus,
     MemoryUnit,
     RecallQuery,
+    ScoreBreakdown,
 )
 from altm.lifecycle import LifecycleGovernor  # noqa: E402
 from altm.retrieval import FTSRetrievalEngine  # noqa: E402
@@ -90,6 +91,40 @@ class LifecycleGovernanceTest(unittest.TestCase):
             scores = {candidate.memory.id: candidate.score.retrieval_score for candidate in recalled}
             self.assertEqual(set(scores), {"approved", "pending"})
             self.assertEqual(scores["approved"], scores["pending"])
+
+    def test_recall_resorts_candidates_after_lifecycle_adjustment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SQLiteMemoryStore(Path(tmpdir) / "memory.sqlite3")
+            store.initialize()
+            query_text = "shared lifecycle ordering target"
+            store.put_memory_unit(_memory("anchor", query_text))
+            store.put_memory_unit(
+                _memory("mid-resident", "%s detail" % query_text)
+            )
+            store.put_memory_unit(
+                _memory(
+                    "high-resident",
+                    "shared lifecycle ordering target historical detail",
+                ).model_copy(
+                    update={"score": ScoreBreakdown(resident_score=1.0)}
+                )
+            )
+
+            recalled = FTSRetrievalEngine(store).recall(
+                RecallQuery(text=query_text, top_k=3)
+            )
+
+            recalled_ids = [candidate.memory.id for candidate in recalled]
+            self.assertEqual(recalled_ids[0], "anchor")
+            self.assertLess(
+                recalled_ids.index("high-resident"),
+                recalled_ids.index("mid-resident"),
+            )
+            by_id = {candidate.memory.id: candidate for candidate in recalled}
+            self.assertGreater(
+                by_id["high-resident"].score.retrieval_score or 0.0,
+                by_id["mid-resident"].score.retrieval_score or 0.0,
+            )
 
     def test_repeated_evidence_cycles_promote_and_record_age_stats(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

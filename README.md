@@ -181,9 +181,13 @@ memory_drilldown(marker="memory://<id>#<hash>", query="ERROR")
 - FTS5 同时维护 `unicode61` 与 trigram 索引。
 - local lexical vector 为无远程 embedding 的精确召回路径提供支持。
 - OpenAI-compatible embedding 写入按模型和维度隔离的 sqlite-vec 索引。
-- Graph retriever 执行 scoped Personalized PageRank，并返回最短支持路径。
+- Graph retriever 从 scoped node FTS 入口构建最多 3 跳的局部图，以双向 BFS 保留查询入口、距离和意图边权，以有向 Personalized PageRank 聚合结构信号，再按 `0.60 × BFS + 0.40 × PPR` 融合。
+- Graph 边使用独立的关系类型权重、证据 confidence 和时间衰减；节点继续经过文本匹配、节点类型、深度和多样性修正，低于相关度门槛的候选不进入 MemoryUnit 映射。
+- 图节点通过 evidence 映射回 MemoryUnit，生命周期修正后的候选重新排序并返回最短支持路径和完整 score breakdown。
 - remote vector、local vector、FTS 和 Graph PPR 使用标准 Reciprocal Rank Fusion 合并。
-- 相同 `content_hash` 的结果按并列名次计算 RRF，状态字段不会制造隐式分差。
+- 相同 `content_hash` 的结果按并列名次计算 RRF；RRF 后再次按生命周期修正分重排，使长期价值影响最终 Top-K，而不改变各检索通道的原始排名证据。
+
+完整算法、默认边权、Query Intent 映射和评分公式见[查询感知图召回](docs/graph-retrieval.md)。
 
 ### 生命周期与反馈闭环
 

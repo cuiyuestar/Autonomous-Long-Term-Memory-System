@@ -249,8 +249,11 @@ ALTM 不应只用一个问答正确率证明能力。它的差异化来自五个
 | Emergence Gain | `Recall(graph enabled) - Recall(max_hops=0)` |
 | Counterfactual Necessity | 删除或 reject 支持路径后，graph-only 结果正确消失的比例 |
 | Irrelevant Expansion Rate | graph 扩散新增结果中无关记忆比例 |
+| Intent Routing Gain | causal、temporal、entity、belief 查询启用关系权重后相对 semantic 路由的增益 |
+| Graph Abstention Precision | 低于图相关度门槛时不返回候选的决策精度 |
+| Score Calibration | BFS、PPR、最终 graph relevance 分桶后的实际 evidence relevance |
 
-Graph 优势必须使用字面隔离样本证明。查询、seed 和 neighbor 之间不能共享唯一实体、锚点或近义短语，否则不能归因给图扩散。
+Graph 优势必须使用字面隔离样本证明。查询、seed 和 neighbor 之间不能共享唯一实体、锚点或近义短语，否则不能归因给图扩散。还必须分别消融 BFS、PPR、边时效、Query Intent、节点类型、深度惩罚、多样性惩罚和生命周期重排，避免把组合增益错误归因给单一因子。
 
 ### 5.5 Context Gateway、Active Window 与 CCR
 

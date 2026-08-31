@@ -52,6 +52,7 @@ class GraphHandler(BaseHTTPRequestHandler):
                     "source_local_id": "deadline",
                     "target_local_id": "task",
                     "edge_type": "deadline_for",
+                    "weight": 0.4,
                     "confidence": 0.97,
                     "attributes": {},
                 }
@@ -107,7 +108,10 @@ class GraphExtractionTest(unittest.TestCase):
             self.assertEqual(len(result["node_ids"]), 2)
             self.assertEqual(len(result["edge_ids"]), 1)
             self.assertEqual(retried["status"], "idle")
-            self.assertEqual(len(store.list_graph_edges()), 1)
+            graph_edges = store.list_graph_edges()
+            self.assertEqual(len(graph_edges), 1)
+            self.assertEqual(graph_edges[0]["weight"], 0.4)
+            self.assertEqual(graph_edges[0]["confidence"], 0.97)
             self.assertEqual(other.list_graph_edges(), [])
             with store.connect() as connection:
                 nodes = connection.execute(

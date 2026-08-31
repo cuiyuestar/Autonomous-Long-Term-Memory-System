@@ -37,6 +37,7 @@ Return only JSON:
       "source_local_id": "n1",
       "target_local_id": "n2",
       "edge_type": "participates_in|derived_from|supports|conflicts|related_to|causes|triggers|part_of|sequential|deadline_for|supersedes|has_intent|occurs_at",
+      "weight": null,
       "confidence": 0.0,
       "attributes": {}
     }
@@ -52,6 +53,8 @@ Rules:
 - Set memory_unit_id on each factual node when a supplied memory directly supports it.
 - Put alternate names and abbreviations in attributes.aliases.
 - Use explicit TIME nodes for dates, deadlines, and ordered events.
+- Omit weight to use the relationship-type default. Set it only when the evidence
+  clearly supports a stronger or weaker relationship.
 """
 
 
@@ -191,6 +194,11 @@ def _parse_graph_extraction(
             source_local_id=str(raw_edge.get("source_local_id", "")),
             target_local_id=str(raw_edge.get("target_local_id", "")),
             edge_type=GraphEdgeType(str(raw_edge.get("edge_type", ""))),
+            weight=(
+                _float_value(raw_edge.get("weight"), "edge weight")
+                if raw_edge.get("weight") is not None
+                else None
+            ),
             confidence=_float_value(raw_edge.get("confidence"), "edge confidence"),
             attributes=_object_dict(raw_edge.get("attributes")),
         )

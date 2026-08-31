@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Sequence
-from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import cast
 
 from altm.contracts import (
@@ -16,18 +16,15 @@ from altm.contracts import (
 )
 from altm.lifecycle import adjust_retrieval_score
 from altm.recall_policy import memory_matches_recall_session
+from altm.retrieval.graph_scoring import (
+    GraphAdjacency,
+    GraphRetrievalPolicy,
+    breadth_first_scores,
+    build_graph_adjacencies,
+    query_intent,
+    score_graph_nodes,
+)
 from altm.storage import SQLiteMemoryStore
-
-
-@dataclass(frozen=True)
-class GraphRetrievalPolicy:
-    seed_limit: int = 16
-    max_hops: int = 3
-    subgraph_node_limit: int = 512
-    damping: float = 0.85
-    max_iterations: int = 50
-    tolerance: float = 1e-8
-    min_ppr_score: float = 1e-8
 
 
 class HeterogeneousGraphRetriever:
@@ -64,11 +61,15 @@ class HeterogeneousGraphRetriever:
             return []
 
         nodes_by_id = {str(node["id"]): node for node in nodes}
-        adjacency, edges_by_id = _build_adjacency(edges)
+        directed_adjacency, traversal_adjacency, edges_by_id = build_graph_adjacencies(
+            edges,
+            reference_time=datetime.now(UTC),
+            edge_decay_rate_per_hour=self.policy.edge_decay_rate_per_hour,
+        )
         personalization = _personalization(seed_ids, nodes_by_id)
         ranks = _personalized_page_rank(
             node_ids=list(nodes_by_id),
-            adjacency=adjacency,
+            adjacency=directed_adjacency,
             personalization=personalization,
             damping=self.policy.damping,
             max_iterations=self.policy.max_iterations,
@@ -77,43 +78,70 @@ class HeterogeneousGraphRetriever:
         if not ranks:
             return []
 
+        resolved_query_intent = query_intent(query.text)
+        bfs_scores = breadth_first_scores(
+            seed_ids=seed_ids,
+            adjacency=traversal_adjacency,
+            edges_by_id=edges_by_id,
+            query_intent=resolved_query_intent,
+            max_hops=self.policy.max_hops,
+            decay_per_hop=self.policy.bfs_decay_per_hop,
+        )
+        node_relevance = score_graph_nodes(
+            query_text=query.text,
+            nodes_by_id=nodes_by_id,
+            bfs_scores=bfs_scores,
+            ppr_scores=ranks,
+            adjacency=traversal_adjacency,
+            policy=self.policy,
+        )
+        node_relevance_by_id = {
+            score.node_id: score
+            for score in node_relevance
+        }
         memory_scores: dict[str, float] = {}
+        memory_ppr_scores: dict[str, float] = {}
         memory_target_nodes: dict[str, str] = {}
-        for node_id, graph_score in sorted(
-            ranks.items(),
-            key=lambda item: (-item[1], item[0]),
-        ):
-            if graph_score < self.policy.min_ppr_score:
+        for node_score in node_relevance:
+            if node_score.relevance_score < self.policy.min_relevance_score:
                 continue
+            node_id = node_score.node_id
             node = nodes_by_id[node_id]
             for memory_id in _string_list(node.get("evidence_memory_ids")):
                 memory_scores[memory_id] = (
-                    memory_scores.get(memory_id, 0.0) + graph_score
+                    memory_scores.get(memory_id, 0.0) + node_score.relevance_score
+                )
+                memory_ppr_scores[memory_id] = (
+                    memory_ppr_scores.get(memory_id, 0.0) + node_score.ppr_score
                 )
                 current_target = memory_target_nodes.get(memory_id)
-                if current_target is None or ranks.get(current_target, 0.0) < graph_score:
+                if (
+                    current_target is None
+                    or node_relevance_by_id[current_target].relevance_score
+                    < node_score.relevance_score
+                ):
                     memory_target_nodes[memory_id] = node_id
 
         if not memory_scores:
             return []
         max_score = max(memory_scores.values())
         candidates: list[RecallCandidate] = []
-        for memory_id, graph_score in sorted(
-            memory_scores.items(),
-            key=lambda item: (-item[1], item[0]),
-        ):
+        candidate_graph_scores: dict[str, float] = {}
+        for memory_id, graph_score in memory_scores.items():
             memory = self.store.get_memory_unit(memory_id)
             if memory is None or not _memory_allowed(memory, query):
                 continue
             normalized_score = graph_score / max_score if max_score > 0 else 0.0
             retrieval_score = adjust_retrieval_score(memory, normalized_score)
-            if retrieval_score <= 0:
+            if retrieval_score < self.policy.min_relevance_score:
                 continue
+            candidate_graph_scores[memory_id] = graph_score
             target_node_id = memory_target_nodes[memory_id]
+            target_score = node_relevance_by_id[target_node_id]
             path_node_ids, path_edge_ids = _shortest_path(
                 seed_ids=seed_ids,
                 target_node_id=target_node_id,
-                adjacency=adjacency,
+                adjacency=traversal_adjacency,
             )
             path_nodes = [
                 _node_explanation(nodes_by_id[node_id])
@@ -144,81 +172,64 @@ class HeterogeneousGraphRetriever:
                         structural=memory.score.structural,
                         recency=memory.score.recency,
                         access=memory.score.access,
-                        semantic=graph_score,
+                        semantic=memory_ppr_scores.get(memory_id, 0.0),
                         evidence_quality=memory.score.evidence_quality,
                     ),
                     matched_by=matched_by,
                     explanation=(
-                        "Typed graph recall used personalized PageRank and the "
-                        "shortest supporting path."
+                        "Typed graph recall blended intent-aware breadth-first "
+                        "propagation with personalized PageRank."
                     ),
                     metadata={
                         "graph": {
                             "seed_node_id": path_node_ids[0] if path_node_ids else None,
                             "target_node_id": target_node_id,
-                            "ppr_score": graph_score,
+                            "query_intent": resolved_query_intent,
+                            "ppr_score": memory_ppr_scores.get(memory_id, 0.0),
+                            "graph_relevance_score": graph_score,
+                            "normalized_graph_relevance_score": normalized_score,
+                            "score_components": {
+                                "bfs_score": target_score.bfs_score,
+                                "normalized_ppr_score": target_score.ppr_score,
+                                "text_score": target_score.text_score,
+                                "type_boost": target_score.type_boost,
+                                "depth": target_score.depth,
+                                "depth_penalty": target_score.depth_penalty,
+                                "node_relevance_score": target_score.relevance_score,
+                                "lifecycle_adjusted_score": retrieval_score,
+                            },
                             "nodes": path_nodes,
                             "edges": path_edges,
                         }
                     },
                 )
             )
-            if len(candidates) >= query.top_k:
-                break
-        return candidates
-
-
-def _build_adjacency(
-    edges: Sequence[dict[str, object]],
-) -> tuple[
-    dict[str, list[tuple[str, str, float]]],
-    dict[str, dict[str, object]],
-]:
-    adjacency: dict[str, list[tuple[str, str, float]]] = {}
-    edges_by_id: dict[str, dict[str, object]] = {}
-    for edge in edges:
-        metadata = edge.get("metadata")
-        if (
-            isinstance(metadata, dict)
-            and cast(dict[object, object], metadata).get("review_status")
-            == "rejected"
-        ):
-            continue
-        edge_id = str(edge["id"])
-        source_id = str(edge["source_node_id"])
-        target_id = str(edge["target_node_id"])
-        weight = max(
-            0.0,
-            _float_value(edge.get("weight"))
-            * _float_value(edge.get("confidence")),
+        candidates.sort(
+            key=lambda candidate: (
+                -(candidate.score.retrieval_score or 0.0),
+                -candidate_graph_scores[candidate.memory.id],
+                candidate.memory.id,
+            )
         )
-        if weight <= 0:
-            continue
-        edges_by_id[edge_id] = edge
-        adjacency.setdefault(source_id, []).append((target_id, edge_id, weight))
-        adjacency.setdefault(target_id, []).append((source_id, edge_id, weight))
-    for values in adjacency.values():
-        values.sort(key=lambda item: (item[0], item[1]))
-    return adjacency, edges_by_id
+        return candidates[: query.top_k]
 
 
 def _personalization(
     seed_ids: Sequence[str],
     nodes_by_id: dict[str, dict[str, object]],
 ) -> dict[str, float]:
-    raw: dict[str, float] = {}
-    for rank, node_id in enumerate(seed_ids, start=1):
-        if node_id in nodes_by_id and node_id not in raw:
-            raw[node_id] = 1.0 / float(rank)
-    total = sum(raw.values())
-    if total <= 0:
+    valid_seeds = list(
+        dict.fromkeys(node_id for node_id in seed_ids if node_id in nodes_by_id)
+    )
+    if not valid_seeds:
         return {}
-    return {node_id: score / total for node_id, score in raw.items()}
+    seed_weight = 1.0 / float(len(valid_seeds))
+    return dict.fromkeys(valid_seeds, seed_weight)
 
 
 def _personalized_page_rank(
     node_ids: Sequence[str],
-    adjacency: dict[str, list[tuple[str, str, float]]],
+    adjacency: GraphAdjacency,
     personalization: dict[str, float],
     damping: float,
     max_iterations: int,
@@ -268,7 +279,7 @@ def _personalized_page_rank(
 def _shortest_path(
     seed_ids: Sequence[str],
     target_node_id: str,
-    adjacency: dict[str, list[tuple[str, str, float]]],
+    adjacency: GraphAdjacency,
 ) -> tuple[list[str], list[str]]:
     queue: deque[str] = deque()
     predecessor: dict[str, tuple[str, str] | None] = {}
@@ -343,12 +354,6 @@ def _string_list(value: object) -> list[str]:
     return [str(item) for item in cast(list[object], value)]
 
 
-def _float_value(value: object) -> float:
-    if not isinstance(value, (int, float)):
-        return 0.0
-    return float(value)
-
-
 def _node_explanation(node: dict[str, object]) -> dict[str, object]:
     return {
         "id": node["id"],
@@ -364,5 +369,6 @@ def _edge_explanation(edge: dict[str, object]) -> dict[str, object]:
         "source_node_id": edge.get("source_node_id"),
         "target_node_id": edge.get("target_node_id"),
         "edge_type": edge.get("edge_type"),
+        "weight": edge.get("weight"),
         "confidence": edge.get("confidence"),
     }

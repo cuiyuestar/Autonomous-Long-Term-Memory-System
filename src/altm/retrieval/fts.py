@@ -189,9 +189,14 @@ class FTSRetrievalEngine:
                     },
                 )
             )
-            if len(candidates) >= query.top_k:
-                break
-        return candidates
+        candidates.sort(
+            key=lambda candidate: (
+                -(candidate.score.retrieval_score or 0.0),
+                -fused_scores[candidate.memory.id],
+                candidate.memory.id,
+            )
+        )
+        return candidates[: query.top_k]
 
 
 def _matched_by_with_degraded(

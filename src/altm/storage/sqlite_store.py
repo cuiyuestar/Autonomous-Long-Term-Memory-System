@@ -43,6 +43,7 @@ from altm.contracts import (
     SceneBlock,
     ScoreBreakdown,
 )
+from altm.graph_policy import graph_edge_type_weight
 from altm.recall_policy import memory_matches_recall_session
 from altm.utils import random_id, stable_id, utc_now_iso
 
@@ -2505,7 +2506,11 @@ class SQLiteMemoryStore:
                         source_id,
                         target_id,
                         edge.edge_type.value,
-                        edge.confidence,
+                        (
+                            edge.weight
+                            if edge.weight is not None
+                            else graph_edge_type_weight(edge.edge_type)
+                        ),
                         edge.confidence,
                         json.dumps(
                             edge.attributes,

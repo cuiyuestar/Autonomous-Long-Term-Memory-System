@@ -324,6 +324,7 @@ class GraphEdgeSpec(MemoryModel):
     source_local_id: str
     target_local_id: str
     edge_type: GraphEdgeType
+    weight: float | None = Field(default=None, ge=0.0, le=1.0)
     confidence: float = Field(ge=0.0, le=1.0)
     attributes: dict[str, Any] = Field(default_factory=dict)
 

@@ -6,6 +6,15 @@
 
 ## [未发布]
 
+### 新增
+
+- Graph Retriever 增加 CogniFold 风格的 Query Intent 边权、双向 BFS 与有向时效 PPR 融合、多因子节点评分、相关度门槛和可审计 score breakdown。
+- Graph extraction 支持显式关系权重；缺省时按 edge type 使用稳定默认权重，并与证据 confidence 分离。
+
+### 变更
+
+- Graph 和 RRF 候选现在按生命周期修正后的 retrieval score 重新排序，使 resident、review 和状态因子实际影响最终 Top-K。
+
 ## [1.1.0] - 2026-08-17
 
 ### 新增
